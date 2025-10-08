@@ -1,81 +1,60 @@
 <?php
-error_reporting(E_ALL);
-session_start();
+require_once "StudentDatabase.php";
+$db = new StudentDatabase("localhost", "root", "password", "student_db");
 
-$servername = "localhost";
-$username   = "root";  
-$password   = "password";
-$dbname     = "student_db";
-
-// Create connection
-$conn = new mysqli($servername, $username, $password, $dbname);
-if ($conn->connect_error) {
-    die("Connection failed: " . $conn->connect_error);
-}
 
 // ----------------------------
-// Handle form submission
+// Handle Add / Edit form submission
 // ----------------------------
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['submit'])) {
+    $editIndex = $_POST['editIndex'] ?? null;
     $name  = $_POST['name'];
     $email = $_POST['email'];
-    $digit = $_POST['digit'];
-    $age   = $_POST['age'];
-    $editIndex = $_POST['editIndex'];
+    $phone = $_POST['digit'];
+    $dob   = $_POST['age'];
+    $image = "";
 
-    // ✅ Handle image upload
-    $imageName = "";
-    if (!empty($_FILES['image']['name'])) {
-        $imageName = time() . "_" . str_replace(' ', '', basename($_FILES['image']['name']));
-        $folder = "./images/" . $imageName;
-        move_uploaded_file($_FILES["image"]["tmp_name"], $folder);
+    // Image upload logic
+    if (!empty($_FILES["image"]["name"])) {
+        $targetDir = "images/";
+        $image = basename($_FILES["image"]["name"]);
+        $targetFile = $targetDir . $image;
+        move_uploaded_file($_FILES["image"]["tmp_name"], $targetFile);
     }
 
-    if ($editIndex !== "") {
-        if ($imageName) {
-            $sql = "UPDATE students 
-                    SET image='$imageName', name='$name', email='$email', phone='$digit', dob='$age' 
-                    WHERE id=$editIndex";
-        } else {
-            $sql = "UPDATE students 
-                    SET name='$name', email='$email', phone='$digit', dob='$age' 
-                    WHERE id=$editIndex";
-        }
+    // Insert or Update
+    if ($editIndex) {
+        $db->updateStudent($editIndex, $image, $name, $email, $phone, $dob);
     } else {
-        $sql = "INSERT INTO students (image, name, email, phone, dob) 
-                VALUES ('$imageName','$name','$email','$digit','$age')";
+        $db->addStudent($image, $name, $email, $phone, $dob);
     }
 
-    $conn->query($sql);
     header("Location: contact_us.php");
     exit;
 }
 
 // ----------------------------
-// Handle delete action
+// Handle delete request
 // ----------------------------
 if (isset($_GET['delete'])) {
-    $deleteIndex = $_GET['delete'];
-
-    $res = $conn->query("SELECT image FROM students WHERE id=$deleteIndex");
-    if ($res && $res->num_rows > 0) {
-        $img = $res->fetch_assoc()['image'];
-        if ($img && file_exists("images/$img")) {
-            @unlink("images/$img");
-        }
-    }
-
-    $conn->query("DELETE FROM students WHERE id=$deleteIndex");
+    $id = $_GET['delete'];
+    $db->deleteStudent($id);
     header("Location: contact_us.php");
     exit;
 }
 
 // ----------------------------
-// Sorting logic
+// Search and Sort logic
 // ----------------------------
-$sort = $_GET['sort'] ?? "id_desc";
-$orderBy = "ORDER BY id DESC"; 
+$keyword = $_GET['keyword'] ?? "";
+$where = "";
+if ($keyword !== "") {
+    $safeKeyword = $db->conn->real_escape_string($keyword);
+    $where = "WHERE name LIKE '%$safeKeyword%' OR email LIKE '%$safeKeyword%' OR phone LIKE '%$safeKeyword%'";
+}
 
+// Sorting logic
+$sort = $_GET['sort'] ?? "id_desc";
 switch ($sort) {
     case "name_asc": $orderBy = "ORDER BY name ASC"; break;
     case "name_desc": $orderBy = "ORDER BY name DESC"; break;
@@ -87,57 +66,41 @@ switch ($sort) {
 }
 
 // ----------------------------
-// Search logic
-// ----------------------------
-$keyword = $_GET['keyword'] ?? "";
-$where = "";
-if (!empty($keyword)) {
-    $keyword = $conn->real_escape_string($keyword);
-    $where = "WHERE name LIKE '%$keyword%' OR email LIKE '%$keyword%' OR phone LIKE '%$keyword%' OR dob LIKE '%$keyword%'";
-}
-
-// ----------------------------
 // Pagination logic
 // ----------------------------
-$limit = $_GET['limit'] ?? 5; // default 5
-$page  = $_GET['page'] ?? 1;
-$page  = max(1, (int)$page);
+$page = $_GET['page'] ?? 1;
+$limit = 5;
+$offset = ($page - 1) * $limit;
+$totalRecords = $db->getTotalRecords($where);
+$totalPages = ceil($totalRecords / $limit);
+$limitQuery = "LIMIT $offset, $limit";
 
-if ($limit === "all") {
-    $limitQuery = "";
-} else {
-    $limit = (int)$limit;
-    $offset = ($page - 1) * $limit;
-    $limitQuery = "LIMIT $offset, $limit";
-}
-
-// Count total records
-$countResult = $conn->query("SELECT COUNT(*) as total FROM students $where");
-$totalRecords = $countResult->fetch_assoc()['total'];
-$totalPages = ($limit === "all") ? 1 : ceil($totalRecords / $limit);
-
-// Fetch records
-$sql = "SELECT * FROM students $where $orderBy $limitQuery";
-$result = $conn->query($sql);
-$students = [];
-if ($result && $result->num_rows > 0) {
-    $students = $result->fetch_all(MYSQLI_ASSOC);
-}
-
-$conn->close();
+// Fetch students
+$students = $db->getStudents($where, $orderBy, $limitQuery);
+$db->close();
 ?>
 <!DOCTYPE html>
 <html>
 <head>
-    <title>Student Database</title>
+    <title>Students List</title>
     <link rel="stylesheet" href="https://maxcdn.bootstrapcdn.com/bootstrap/3.4.0/css/bootstrap.min.css">
 </head>
 <body>
 <div class="container">
-    <h2>Student Records</h2>
+    <h2>Students List</h2>
+
+    <!-- Search -->
     <form method="GET" action="contact_us.php" style="margin: 20px 0px; font-size: 16px;">
+        <input type="text" name="keyword" value="<?php echo htmlspecialchars($keyword); ?>" 
+               placeholder="Search by Keyword" class="form-control" style="width:250px; display:inline-block;"
+               onchange="if(!this.value) this.form.submit();">
+        <button type="submit" class="btn btn-primary">Apply</button>
+    </form>
+
+    <!-- Sort -->
+    <form method="GET" action="contact_us.php" style="margin: 10px 0px;">
         <label><b>Sort By:</b></label>
-        <select name="sort" onchange="this.form.submit()" class="form-control" style="width:200px; display:inline-block;">
+        <select name="sort" onchange="this.form.submit()" class="form-control" style="width:250px; display:inline-block;">
             <option value="id_desc" <?php echo ($sort=="id_desc")?"selected":""; ?>>Newest First</option>
             <option value="name_asc" <?php echo ($sort=="name_asc")?"selected":""; ?>>Name: A → Z</option>
             <option value="name_desc" <?php echo ($sort=="name_desc")?"selected":""; ?>>Name: Z → A</option>
@@ -146,96 +109,55 @@ $conn->close();
             <option value="dob_asc" <?php echo ($sort=="dob_asc")?"selected":""; ?>>DOB: Earliest → Latest</option>
             <option value="dob_desc" <?php echo ($sort=="dob_desc")?"selected":""; ?>>DOB: Latest → Earliest</option>
         </select>
-
-        &nbsp;&nbsp;
-        <label><b>Search:</b></label>
-        <input type="text" name="keyword" 
-               value="<?php echo htmlspecialchars($keyword); ?>" 
-               placeholder="Search by Keyword" 
-               class="form-control" 
-               style="width:200px; display:inline-block;"
-               oninput="if(this.value===''){ this.form.submit(); }">
-
-        <button type="submit" class="btn btn-info">Apply</button>
-
-        &nbsp;&nbsp;
-        <label><b>Show:</b></label>
-        <select name="limit" onchange="this.form.submit()" class="form-control" style="width:100px; display:inline-block;">
-            <option value="5" <?php echo ($limit==5)?"selected":""; ?>>5</option>
-            <option value="10" <?php echo ($limit==10)?"selected":""; ?>>10</option>
-            <option value="15" <?php echo ($limit==15)?"selected":""; ?>>15</option>
-            <option value="20" <?php echo ($limit==20)?"selected":""; ?>>20</option>
-            <option value="25" <?php echo ($limit==25)?"selected":""; ?>>25</option>
-            <option value="all" <?php echo ($limit==="all")?"selected":""; ?>>All</option>
-        </select>
     </form>
 
     <!-- Student Table -->
     <table class="table table-bordered">
         <thead>
-            <tr class="bg-danger">
-                <th>ID</th>
+            <tr>
                 <th>Profile</th>
                 <th>Name</th>
                 <th>Email</th>
                 <th>Phone</th>
                 <th>DOB</th>
-                <th>Action</th>
+                <th>Actions</th>
             </tr>
         </thead>
         <tbody>
         <?php if (!empty($students)): ?>
-            <?php foreach ($students as $row): ?>
+            <?php foreach ($students as $student): ?>
                 <tr>
-                    <td><?php echo $row['id']; ?></td>
+                    <td><img src="images/<?php echo htmlspecialchars($student['image']); ?>" width="50" height="50" style="border-radius:50%;"></td>
+                    <td><?php echo htmlspecialchars($student['name']); ?></td>
+                    <td><?php echo htmlspecialchars($student['email']); ?></td>
+                    <td><?php echo htmlspecialchars($student['phone']); ?></td>
+                    <td><?php echo htmlspecialchars($student['dob']); ?></td>
                     <td>
-                        <?php if ($row['image']): ?>
-                            <img src="http://localhost/firstproject/images/<?php echo $row['image']; ?>" 
-                                 width="60" height="60" style="border-radius:50%">
-                        <?php else: ?>
-                            No Image
-                        <?php endif; ?>
-                    </td>
-                    <td><?php echo htmlspecialchars($row['name']); ?></td>
-                    <td><?php echo htmlspecialchars($row['email']); ?></td>
-                    <td><?php echo htmlspecialchars($row['phone']); ?></td>
-                    <td><?php echo htmlspecialchars($row['dob']); ?></td>
-                    <td>
-                        <a href="index.php?edit=<?php echo $row['id']; ?>" class="btn btn-warning btn-sm">Edit</a>
-                        <a href="contact_us.php?delete=<?php echo $row['id']; ?>" class="btn btn-danger btn-sm" onclick="return confirm('Are you sure?')">Delete</a>
+                        <a href="index.php?edit=<?php echo $student['id']; ?>" class="btn btn-warning btn-sm">Edit</a>
+                        <a href="contact_us.php?delete=<?php echo $student['id']; ?>" class="btn btn-danger btn-sm" onclick="return confirm('Are you sure?')">Delete</a>
                     </td>
                 </tr>
-            <?php endforeach ?>
+            <?php endforeach; ?>
         <?php else: ?>
             <tr>
-                <td colspan="7">No student data found.</td>
+                <td colspan="6" class="text-center">No records found</td>
             </tr>
         <?php endif; ?>
         </tbody>
     </table>
 
-    <!-- Pagination Links -->
-    <?php if ($totalPages > 1): ?>
+    <!-- Pagination -->
     <nav>
         <ul class="pagination">
-            <?php if ($page > 1): ?>
-                <li><a href="?page=<?php echo $page-1; ?>&sort=<?php echo $sort; ?>&keyword=<?php echo urlencode($keyword); ?>&limit=<?php echo $limit; ?>">« Prev</a></li>
-            <?php endif; ?>
-
-            <?php for ($i=1; $i <= $totalPages; $i++): ?>
-                <li class="<?php echo ($i==$page) ? 'active' : ''; ?>">
-                    <a href="?page=<?php echo $i; ?>&sort=<?php echo $sort; ?>&keyword=<?php echo urlencode($keyword); ?>&limit=<?php echo $limit; ?>"><?php echo $i; ?></a>
+            <?php for ($i = 1; $i <= $totalPages; $i++): ?>
+                <li class="<?php echo ($i == $page) ? 'active' : ''; ?>">
+                    <a href="?page=<?php echo $i; ?>&sort=<?php echo $sort; ?>&keyword=<?php echo urlencode($keyword); ?>"><?php echo $i; ?></a>
                 </li>
             <?php endfor; ?>
-
-            <?php if ($page < $totalPages): ?>
-                <li><a href="?page=<?php echo $page+1; ?>&sort=<?php echo $sort; ?>&keyword=<?php echo urlencode($keyword); ?>&limit=<?php echo $limit; ?>">Next »</a></li>
-            <?php endif; ?>
         </ul>
     </nav>
-    <?php endif; ?>
 
-    <a href="index.php" class="btn btn-primary">Add New</a>
+    <a href="index.php" class="btn btn-success">Add New Student</a>
 </div>
 </body>
 </html>
